@@ -39,6 +39,7 @@ Copy [`.env.example`](./.env.example) to `.env` (gitignored) inside this skill f
      - Local folder without `.git` / remote -> **Initialize Existing** mode (turn it into a collaborative repo).
    - **Outside an existing project, matching local folder exists:** If a folder under `DEFAULT_PROJECTS_DIR` (`~/Documents/`) matches `<project_name>` (exact or dash/space equivalent), operate on that folder in **Upgrade** or **Initialize Existing** mode.
    - **No existing project/folder found (default):** Automatically create a **new local project** directory under `DEFAULT_PROJECTS_DIR` (`~/Documents/<dash-cased-name>`), normalizing spaces and underscores to `-` (e.g., `My Project` -> `~/Documents/My-Project`), unless the user explicitly specifies another path or remote target. Do not pause to ask for confirmation of the default location or archetype.
+   - **Register in Antigravity (new local projects):** Write `~/.gemini/config/projects/<uuid>.json` (UTF-8 without BOM) if no existing entry already references the project's `folderUri`, with `id` (UUID v4), human-readable `name`, `projectResources.resources[0].gitFolder.folderUri`, `permissionGrants: { v2Migrated: true }`, `settings: {}`, and `isWorkspaceOnly: false`.
 
 2. **Classify Project Archetype**:
    - For **existing projects**, match the repository against [`references/archetype-registry.md`](./references/archetype-registry.md) (`ai-project`, `python`, `node-ts`, or `generic`).
