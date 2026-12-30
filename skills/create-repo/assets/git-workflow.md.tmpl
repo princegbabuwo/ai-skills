@@ -1,0 +1,44 @@
+# Collaborative Git Workflow Rules
+
+## Project Profile
+- **Archetype**: `{{ARCHETYPE}}`
+- **Default Branch**: `{{DEFAULT_BRANCH}}`
+- **Repository**: `{{REPO_FULL_NAME}}`
+- **Key Directories**: `{{KEY_DIRS}}`
+- **Pre-Push Checks**: `{{PRE_PUSH_CHECKS}}`
+
+---
+
+## Mandatory Rules
+
+1. **Always Sync Before Starting New Work:**
+   - Before beginning a new task, run:
+     ```powershell
+     git checkout {{DEFAULT_BRANCH}}
+     git pull origin {{DEFAULT_BRANCH}}
+     git checkout -b <person>/<short-topic>
+     ```
+   - Resolve `<person>` from slugified `git config user.name` (lowercase, hyphenated).
+
+2. **Never Commit or Push Directly to `{{DEFAULT_BRANCH}}`:**
+   - All edits happen on `<person>/<short-topic>` feature branches.
+   - Enforced deterministically by `.agents/hooks.json` (`branch-guard-hook.ps1`).
+
+3. **Autonomous Local Commits:**
+   - Commit locally at clean logical milestones (working feature, updated skill, verified script) using Conventional Commits (`feat:`, `fix:`, `chore:`, `docs:`).
+   - Never commit secrets (`.env`, `env.md`), `scratch/` files, or broken half-edited states.
+
+4. **Pre-Push Integrity Gate & Push on Task/PR Wrap-Up:**
+   - Push when wrapping up a task or opening a Pull Request (not after every single edit).
+   - Before every `git push`:
+     1. Run `powershell -NoProfile -ExecutionPolicy Bypass -File .agents/hooks/audit-structure.ps1`.
+     2. Quarantine stray scratch/test files into `scratch/` (gitignored).
+     3. Move legitimate stray scripts into `scripts/` (or their skill's `scripts/` folder) **only after** verifying and updating imports/references.
+     4. Run the project checks listed in **Project Profile** above.
+     5. If top-level directories or stack changed, update the **Project Profile** block above (keep it concise and deduplicated).
+     6. Push branch and open a Pull Request against `{{DEFAULT_BRANCH}}`.
+
+5. **Directory Hygiene (`agentskills.io` Standard):**
+   - Skill-specific `scripts/`, `references/`, and `assets/` MUST remain inside their respective skill directory.
+   - Non-skill project scripts MUST live in root `scripts/`.
+   - Stray files, drafts, and throwaway test scripts belong in gitignored `scratch/`.

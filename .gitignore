@@ -1,0 +1,11 @@
+.env
+*.env
+!.env.example
+.sync.lock
+.sync-conflict-*.json
+.privacy-audit-blocked-*.json
+.freshness-cache.json
+__pycache__/
+*.pyc
+.DS_Store
+Thumbs.db
