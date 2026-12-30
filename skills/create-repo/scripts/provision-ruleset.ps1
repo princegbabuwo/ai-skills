@@ -74,6 +74,26 @@ if (-not $repoExists) {
     }
 }
 
+# Enable auto-merge, squash merge, and auto branch deletion
+$mergeSettings = @{
+    allow_auto_merge       = $true
+    allow_squash_merge     = $true
+    delete_branch_on_merge = $true
+} | ConvertTo-Json -Depth 5
+
+$tmpMerge = Join-Path $env:TEMP "merge-$([guid]::NewGuid().ToString()).json"
+try {
+    [System.IO.File]::WriteAllText($tmpMerge, $mergeSettings, [System.Text.UTF8Encoding]::new($false))
+    $mRes = & $gh api "repos/$fullRepo" -X PATCH --input $tmpMerge 2>&1
+    if ($LASTEXITCODE -ne 0) {
+        Write-Warning "Could not update repository merge settings on $fullRepo : $($mRes -join ' ')"
+    } else {
+        Write-Output "Enabled allow_auto_merge, allow_squash_merge, and delete_branch_on_merge on $fullRepo."
+    }
+} finally {
+    if (Test-Path $tmpMerge) { Remove-Item $tmpMerge -Force -ErrorAction SilentlyContinue }
+}
+
 # Check existing rulesets
 $existingJson = & $gh api "repos/$fullRepo/rulesets" 2>&1
 if ($LASTEXITCODE -ne 0) {
@@ -87,13 +107,9 @@ if ($LASTEXITCODE -ne 0) {
 }
 
 $existing = @($existingJson | ConvertFrom-Json)
-$alreadyActive = $existing | Where-Object { $_.name -eq "Protect default branch" }
-if ($alreadyActive) {
-    Write-Output "Ruleset 'Protect default branch' already active on $fullRepo (id: $($alreadyActive.id))."
-    exit 0
-}
+$alreadyActive = $existing | Where-Object { $_.name -eq "Protect default branch" } | Select-Object -First 1
 
-# Create ~DEFAULT_BRANCH ruleset (PR required, 0 approvals, no force-push, no deletion)
+# Build ~DEFAULT_BRANCH ruleset (PR required, 0 approvals, codeowner review for CI/hooks, required ci-gate check, no force-push, no deletion)
 $payload = @{
     name        = "Protect default branch"
     target      = "branch"
@@ -110,11 +126,20 @@ $payload = @{
         @{
             type = "pull_request"
             parameters = @{
-                required_approving_review_count  = 0
-                dismiss_stale_reviews_on_push    = $false
-                require_code_owner_review        = $false
-                require_last_push_approval       = $false
+                required_approving_review_count   = 0
+                dismiss_stale_reviews_on_push     = $false
+                require_code_owner_review         = $true
+                require_last_push_approval        = $false
                 required_review_thread_resolution = $false
+            }
+        },
+        @{
+            type = "required_status_checks"
+            parameters = @{
+                strict_required_status_checks_policy = $true
+                required_status_checks = @(
+                    @{ context = "ci-gate" }
+                )
             }
         }
     )
@@ -123,17 +148,23 @@ $payload = @{
 $tmpFile = Join-Path $env:TEMP "ruleset-$([guid]::NewGuid().ToString()).json"
 try {
     [System.IO.File]::WriteAllText($tmpFile, $payload, [System.Text.UTF8Encoding]::new($false))
-    $res = & $gh api "repos/$fullRepo/rulesets" -X POST --input $tmpFile 2>&1
+    if ($alreadyActive) {
+        $res = & $gh api "repos/$fullRepo/rulesets/$($alreadyActive.id)" -X PUT --input $tmpFile 2>&1
+        $verb = "Updated"
+    } else {
+        $res = & $gh api "repos/$fullRepo/rulesets" -X POST --input $tmpFile 2>&1
+        $verb = "Created"
+    }
     if ($LASTEXITCODE -ne 0) {
         $errText = $res -join "`n"
         if ($errText -match "(?i)(402|403|upgrade to github|not available|plan|billing|subscription|forbidden)") {
             Write-Error "ERROR: GitHub ruleset creation failed due to account/subscription tier or permissions. Please fix your GitHub paid subscription / token permissions and re-run. (No free-tier fallback.) Details: $errText"
             exit 1
         }
-        Write-Error "ERROR: Failed to create ruleset on '$fullRepo': $errText"
+        Write-Error "ERROR: Failed to apply ruleset on '$fullRepo': $errText"
         exit 1
     }
-    Write-Output "Created active ruleset 'Protect default branch' on $fullRepo."
+    Write-Output "$verb active ruleset 'Protect default branch' (with ci-gate required check & CODEOWNERS protection) on $fullRepo."
 } finally {
     if (Test-Path $tmpFile) { Remove-Item $tmpFile -Force -ErrorAction SilentlyContinue }
 }

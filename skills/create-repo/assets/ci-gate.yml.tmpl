@@ -1,0 +1,156 @@
+name: CI Gate
+
+on:
+  pull_request:
+    branches: [main, master]
+
+permissions:
+  contents: read
+  pull-requests: read
+
+jobs:
+  ci-gate:
+    name: ci-gate
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Guard protected workflow and hook files
+        env:
+          PR_ACTOR: ${{ github.actor }}
+          REPO_OWNER: ${{ github.repository_owner }}
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          set -euo pipefail
+          CHANGED=$(git diff --name-only "origin/${BASE_REF}...HEAD" || true)
+          if [ "$PR_ACTOR" != "$REPO_OWNER" ]; then
+            if echo "$CHANGED" | grep -qE '^(\.github/workflows/|\.github/CODEOWNERS$|\.agents/hooks/)'; then
+              echo "::error::Only the repository owner ($REPO_OWNER) may modify .github/workflows/, .github/CODEOWNERS, or .agents/hooks/."
+              exit 1
+            fi
+          fi
+          echo "Protected paths check passed."
+
+      - name: Structure, scratch/, secrets, and raw media hygiene
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          set -euo pipefail
+          if [ ! -f .gitignore ] || ! grep -qE '^/?scratch/?$' .gitignore; then
+            echo "::error::.gitignore must ignore scratch/."
+            exit 1
+          fi
+          if git ls-files scratch/ | grep -q .; then
+            echo "::error::Tracked files found inside scratch/."
+            exit 1
+          fi
+          ROOT_SCRIPTS=$(find . -maxdepth 1 -type f \( -name '*.py' -o -name '*.ps1' -o -name '*.sh' -o -name '*.js' -o -name '*.ts' \) || true)
+          if [ -n "$ROOT_SCRIPTS" ]; then
+            echo "::error::Executable scripts must live in scripts/ (or inside a skill's scripts/ folder):"
+            echo "$ROOT_SCRIPTS"
+            exit 1
+          fi
+          CHANGED=$(git diff --diff-filter=AM --name-only "origin/${BASE_REF}...HEAD" || true)
+          if echo "$CHANGED" | grep -qiE '(^|/)(\.env|env\.md)$'; then
+            echo "::error::Secret file (.env or env.md) detected in PR."
+            exit 1
+          fi
+          if echo "$CHANGED" | grep -qiE '\.(mp4|mov|mkv|avi|webm|wav|mp3|m4a)$'; then
+            echo "::error::Raw media binary detected in PR."
+            exit 1
+          fi
+          echo "Structure and hygiene check passed."
+
+      - name: Validate SKILL.md frontmatter and relative links
+        run: |
+          python3 - <<'PY'
+          import os, re, sys
+
+          errors = []
+          name_re = re.compile(r'^[a-z0-9][a-z0-9-]{0,62}[a-z0-9]$')
+          link_re = re.compile(r'\[[^\]]+\]\((\./[^)#\s]+)\)')
+
+          for root in ('.agents/skills', 'skills'):
+              if not os.path.isdir(root):
+                  continue
+              for entry in sorted(os.listdir(root)):
+                  sdir = os.path.join(root, entry)
+                  if not os.path.isdir(sdir):
+                      continue
+                  md = os.path.join(sdir, 'SKILL.md')
+                  if not os.path.isfile(md):
+                      errors.append(f"{sdir}: missing SKILL.md")
+                      continue
+                  with open(md, 'r', encoding='utf-8', errors='replace') as f:
+                      content = f.read()
+                  m = re.match(r'^---\s*\r?\n(.*?)\r?\n---\s*\r?\n(.*)$', content, re.DOTALL)
+                  if not m:
+                      errors.append(f"{md}: missing or malformed YAML frontmatter")
+                      continue
+                  fm, body = m.group(1), m.group(2)
+                  nm = re.search(r'^name:\s*(.+)$', fm, re.MULTILINE)
+                  if not nm:
+                      errors.append(f"{md}: missing 'name' in frontmatter")
+                  else:
+                      sname = nm.group(1).strip().strip('"\'')
+                      if not name_re.match(sname):
+                          errors.append(f"{md}: invalid skill name '{sname}'")
+                  if not re.search(r'^description:\s*\S+', fm, re.MULTILINE):
+                      errors.append(f"{md}: missing or empty 'description' in frontmatter")
+                  if not body.strip():
+                      errors.append(f"{md}: empty instruction body")
+                  for rel in link_re.findall(body):
+                      target = os.path.normpath(os.path.join(sdir, rel))
+                      if not os.path.exists(target):
+                          errors.append(f"{md}: broken relative link '{rel}'")
+
+          if errors:
+              for e in errors:
+                  print(f"::error::{e}")
+              sys.exit(1)
+          print("SKILL.md validation passed.")
+          PY
+
+      - name: Guard immutable brand_assets/ files
+        env:
+          BASE_REF: ${{ github.base_ref }}
+          PR_LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}
+        run: |
+          set -euo pipefail
+          if [ -d brand_assets ]; then
+            MODIFIED=$(git diff --diff-filter=MD --name-only "origin/${BASE_REF}...HEAD" -- brand_assets/ || true)
+            if [ -n "$MODIFIED" ]; then
+              if echo "$PR_LABELS" | grep -q '"allow-asset-override"'; then
+                echo "Override label present; allowing brand_assets/ modification."
+              else
+                echo "::error::Modifying or deleting existing brand_assets/ files is blocked. Add a new versioned filename instead, or apply the 'allow-asset-override' PR label:"
+                echo "$MODIFIED"
+                exit 1
+              fi
+            fi
+          fi
+          echo "brand_assets/ immutability check passed."
+
+      - name: Python syntax check and secret scan
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          set -euo pipefail
+          PY_FILES=$(git diff --diff-filter=AM --name-only "origin/${BASE_REF}...HEAD" -- '*.py' || true)
+          if [ -n "$PY_FILES" ]; then
+            while IFS= read -r pyf; do
+              if [ -f "$pyf" ]; then
+                python3 -m py_compile "$pyf"
+              fi
+            done <<< "$PY_FILES"
+            echo "Python py_compile passed."
+          fi
+          ADDED=$(git diff -U0 "origin/${BASE_REF}...HEAD" | grep -E '^\+[^+]' || true)
+          if echo "$ADDED" | grep -qE '(ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-[A-Za-z0-9_-]{20,}|AKIA[0-9A-Z]{16}|-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----)'; then
+            echo "::error::Potential secret/token detected in PR diff."
+            exit 1
+          fi
+          echo "Secret scan passed."

@@ -11,11 +11,15 @@
 
 ## Mandatory Rules
 
-1. **Always Sync Before Starting New Work:**
-   - Before beginning a new task, run:
+1. **Always Sync Before Starting New Work (Owner Safe-Pull Flow):**
+   - Prefer `.agents/hooks/safe-pull.ps1` to inspect incoming collaborator/auto-merged changes before updating local `{{DEFAULT_BRANCH}}`:
      ```powershell
-     git checkout {{DEFAULT_BRANCH}}
-     git pull origin {{DEFAULT_BRANCH}}
+     powershell -NoProfile -ExecutionPolicy Bypass -File .agents/hooks/safe-pull.ps1 -ReviewBranch
+     # After inspecting/testing:
+     powershell -NoProfile -ExecutionPolicy Bypass -File .agents/hooks/safe-pull.ps1 -Apply
+     ```
+   - Then branch off the fresh base:
+     ```powershell
      git checkout -b <person>/<short-topic>
      ```
    - Resolve `<person>` from slugified `git config user.name` (lowercase, hyphenated).
@@ -28,7 +32,7 @@
    - Commit locally at clean logical milestones (working feature, updated skill, verified script) using Conventional Commits (`feat:`, `fix:`, `chore:`, `docs:`).
    - Never commit secrets (`.env`, `env.md`), `scratch/` files, or broken half-edited states.
 
-4. **Pre-Push Integrity Gate & Push on Task/PR Wrap-Up:**
+4. **Pre-Push Integrity Gate, Push & Auto-Merge on PR:**
    - Push when wrapping up a task or opening a Pull Request (not after every single edit).
    - Before every `git push`:
      1. Run `powershell -NoProfile -ExecutionPolicy Bypass -File .agents/hooks/audit-structure.ps1`.
@@ -36,9 +40,17 @@
      3. Move legitimate stray scripts into `scripts/` (or their skill's `scripts/` folder) **only after** verifying and updating imports/references.
      4. Run the project checks listed in **Project Profile** above.
      5. If top-level directories or stack changed, update the **Project Profile** block above (keep it concise and deduplicated).
-     6. Push branch and open a Pull Request against `{{DEFAULT_BRANCH}}`.
+     6. Push branch, open a PR (`gh pr create`), and arm auto-merge:
+        ```powershell
+        gh pr merge --auto --squash
+        ```
+        GitHub will automatically squash-merge and delete the branch once the required `ci-gate` workflow passes.
 
-5. **Directory Hygiene (`agentskills.io` Standard):**
+5. **Directory Hygiene (`agentskills.io` & Immutable `brand_assets/`):**
    - Skill-specific `scripts/`, `references/`, and `assets/` MUST remain inside their respective skill directory.
    - Non-skill project scripts MUST live in root `scripts/`.
    - Stray files, drafts, and throwaway test scripts belong in gitignored `scratch/`.
+   - Never overwrite or delete existing tracked `brand_assets/` files; add a new versioned filename instead (overrides require the `allow-asset-override` PR label and owner review).
+
+6. **Evolving CI Checks:**
+   - The repository owner may evolve `.github/workflows/ci-gate.yml` as the project grows (protected by `.github/CODEOWNERS`). Always keep the required job name **`ci-gate`** unchanged so the branch ruleset stays aligned.
